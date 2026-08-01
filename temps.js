@@ -1,7 +1,40 @@
 /* temps.js — simulated vital temperature monitor for the retro widget.
    Fills #temp-grid with sensor cards (per shared contract) and random-walks
    each reading every 2 seconds, updating value, status classes, bar width,
-   and a pixelated sparkline of the last 30 readings. */
+   a pixelated sparkline of the last 30 readings, and a MIN/MAX/AVG stats
+   line. Also owns the °C/°F units toggle in the header: internal values stay
+   in °C everywhere (logger, bridge, thresholds, stats); only the displayed
+   numbers are converted. */
+
+/* Units module is defined immediately (not on DOMContentLoaded) so every
+   other script — fans.js, alerts.js, clock.js — can rely on
+   window.VitalsUnits no matter when their handlers run. */
+(function () {
+  var STORAGE_KEY = 'vitals-units';
+  var unit = 'C';
+  try {
+    unit = localStorage.getItem(STORAGE_KEY) === 'F' ? 'F' : 'C';
+  } catch (e) { /* storage unavailable — fall back to °C */ }
+
+  window.VitalsUnits = {
+    get: function () { return unit; },
+    // Convert a °C reading to the current display unit (integer).
+    convert: function (c) {
+      return unit === 'F' ? Math.round(c * 9 / 5 + 32) : Math.round(c);
+    },
+    label: function () { return unit === 'F' ? '°F' : '°C'; },
+    set: function (next) {
+      next = next === 'F' ? 'F' : 'C';
+      if (next === unit) return;
+      unit = next;
+      try { localStorage.setItem(STORAGE_KEY, unit); } catch (e) { /* ignore */ }
+      // Let any interested module re-render its displayed temperatures.
+      window.dispatchEvent(new CustomEvent('vitals-units-change', {
+        detail: { unit: unit }
+      }));
+    }
+  };
+})();
 
 document.addEventListener('DOMContentLoaded', function () {
   var grid = document.getElementById('temp-grid');
@@ -24,6 +57,12 @@ document.addEventListener('DOMContentLoaded', function () {
     s.history = [];
     for (var i = 0; i < HISTORY_LEN; i++) s.history.push(s.base);
 
+    // Rolling stats, stored in °C and converted only for display.
+    s.min = s.base;
+    s.max = s.base;
+    s.sum = 0;
+    s.count = 0;
+
     var card = document.createElement('div');
     card.className = 'sensor-card';
 
@@ -33,7 +72,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
     var valueEl = document.createElement('div');
     valueEl.className = 'sensor-value status-ok';
-    valueEl.textContent = Math.round(s.temp) + '°C';
 
     var bar = document.createElement('div');
     bar.className = 'sensor-bar';
@@ -47,14 +85,19 @@ document.addEventListener('DOMContentLoaded', function () {
     spark.width = 120;
     spark.height = 24;
 
+    var statsEl = document.createElement('div');
+    statsEl.className = 'sensor-stats';
+
     card.appendChild(nameEl);
     card.appendChild(valueEl);
     card.appendChild(bar);
     card.appendChild(spark);
+    card.appendChild(statsEl);
     grid.appendChild(card);
 
     s.valueEl = valueEl;
     s.fillEl = fill;
+    s.statsEl = statsEl;
     s.ctx = spark.getContext('2d');
     s.sparkCanvas = spark;
   });
@@ -68,6 +111,16 @@ document.addEventListener('DOMContentLoaded', function () {
   function setStatus(el, status) {
     el.classList.remove('status-ok', 'status-warn', 'status-crit');
     el.classList.add(status);
+  }
+
+  // Render everything unit-dependent for one sensor: current value + stats.
+  function renderDisplayed(s) {
+    var U = window.VitalsUnits;
+    s.valueEl.textContent = U.convert(s.temp) + U.label();
+    var avg = s.count > 0 ? s.sum / s.count : s.temp;
+    s.statsEl.textContent =
+      'MIN ' + U.convert(s.min) + '  MAX ' + U.convert(s.max) +
+      '  AVG ' + U.convert(avg) + ' ' + U.label();
   }
 
   function drawSparkline(s) {
@@ -108,10 +161,16 @@ document.addEventListener('DOMContentLoaded', function () {
       s.history.push(s.temp);
       if (s.history.length > HISTORY_LEN) s.history.shift();
 
-      var shown = Math.round(s.temp);
+      // Update rolling stats in °C.
+      if (s.temp < s.min) s.min = s.temp;
+      if (s.temp > s.max) s.max = s.temp;
+      s.sum += s.temp;
+      s.count += 1;
+
+      var shown = Math.round(s.temp); // °C — internal/logging value
       var status = statusFor(s, s.temp);
 
-      s.valueEl.textContent = shown + '°C';
+      renderDisplayed(s);
       setStatus(s.valueEl, status);
 
       s.fillEl.style.width = shown + '%';
@@ -128,6 +187,23 @@ document.addEventListener('DOMContentLoaded', function () {
       });
     });
   }
+
+  // Header °C/°F toggle: flip the unit, relabel the button, and re-render
+  // every displayed value immediately (stats recompute from stored °C).
+  var toggle = document.getElementById('units-toggle');
+  if (toggle) {
+    toggle.textContent = window.VitalsUnits.label();
+    toggle.addEventListener('click', function () {
+      var U = window.VitalsUnits;
+      U.set(U.get() === 'C' ? 'F' : 'C');
+    });
+  }
+
+  // Re-render on any unit change (toggle click or another module calling set).
+  window.addEventListener('vitals-units-change', function () {
+    if (toggle) toggle.textContent = window.VitalsUnits.label();
+    sensors.forEach(renderDisplayed);
+  });
 
   tick(); // paint initial state immediately
   setInterval(tick, TICK_MS);

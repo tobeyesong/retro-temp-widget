@@ -11,6 +11,16 @@ dependency-free static site (plain HTML/CSS/JS).
   blinking colon, phosphor-green glow, plus the current date.
 - **Retro CRT styling** — scanlines, vignette, chunky beveled panels, Press Start 2P /
   VT323 fonts, status colors (green ok / amber warn / flashing red crit).
+- **System log with causal annotations** — threshold crossings and recoveries with
+  honest `possible cause:` inference (heat soak, correlated load spike, rising ambient).
+- **°C/°F toggle** — header button, persisted; display-only conversion.
+- **Per-sensor stats** — rolling MIN / MAX / AVG on every sensor card.
+- **Fan control (simulated)** — CPU/GPU/case fans with AUTO curve, MANUAL slider and a
+  30-second AUTO BOOST, TG Pro style.
+- **Configurable alerts** — per-sensor WARN/CRIT thresholds (persisted), retro two-tone
+  beep, desktop notifications, mute toggle.
+- **Desktop extras (Electron)** — system tray with live temps, launch-at-login and
+  always-on-top toggles, CSV log export and diagnostics endpoints.
 
 ## Run it
 
@@ -64,6 +74,11 @@ Endpoints:
   connect, then pushes every new tick/event live
 - `GET /logs` — today's full JSONL log (`application/x-ndjson`), 404 if the
   widget hasn't emitted anything yet today
+- `GET /logs.csv` — today's tick readings as CSV (`ts_iso,sensor,value,status`),
+  served as a `text/csv` attachment named `widget-<YYYYMMDD>.csv`; 404 if no log yet
+- `GET /diag` — TG Pro-style diagnostic report: app/Electron/Chrome/Node versions,
+  platform/arch, uptime, per-sensor current value/status plus min/max/avg since
+  start, total event counts by level, and the active log file path
 
 Examples:
 
@@ -79,6 +94,12 @@ curl -N http://127.0.0.1:7331/events
 
 # pull today's full log
 curl http://127.0.0.1:7331/logs
+
+# download today's readings as CSV
+curl -OJ http://127.0.0.1:7331/logs.csv
+
+# diagnostic report (versions, per-sensor min/max/avg, event counts)
+curl http://127.0.0.1:7331/diag
 ```
 
 ### Message schema

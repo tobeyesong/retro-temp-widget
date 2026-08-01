@@ -2,10 +2,12 @@
 // Frameless always-on-top desktop widget window + local vitals monitor
 // (HTTP/SSE on 127.0.0.1:7331) so external tools can watch the widget live.
 
-const { app, BrowserWindow, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, ipcMain } = require('electron');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
+const pkg = require('./package.json');
 
 // Single instance: if a second copy is launched, focus the existing window.
 const gotLock = app.requestSingleInstanceLock();
@@ -23,6 +25,8 @@ if (!gotLock) {
   const events = [];         // ring buffer of the last 500 events/ticks
   const MAX_EVENTS = 500;
   const sseClients = new Set();
+  const sensorStats = {};    // per-sensor { min, max, sum, count } since start (for /diag)
+  const eventCounts = {};    // event count by level since start (for /diag)
 
   // Log dir: userData for packaged builds, project dir in dev.
   function resolveLogDir() {
@@ -53,6 +57,20 @@ if (!gotLock) {
 
     if (msg.type === 'tick' && msg.sensor) {
       sensors[msg.sensor] = { value: msg.value, status: msg.status };
+
+      const st = sensorStats[msg.sensor]
+        || (sensorStats[msg.sensor] = { min: Infinity, max: -Infinity, sum: 0, count: 0 });
+      if (typeof msg.value === 'number') {
+        st.min = Math.min(st.min, msg.value);
+        st.max = Math.max(st.max, msg.value);
+        st.sum += msg.value;
+        st.count += 1;
+      }
+
+      if (tray) tray.setToolTip(trayTooltip());
+    } else if (msg.type === 'event') {
+      const level = msg.level || 'info';
+      eventCounts[level] = (eventCounts[level] || 0) + 1;
     }
 
     events.push(msg);
@@ -95,6 +113,8 @@ if (!gotLock) {
         '  GET /state   JSON snapshot: uptime, latest reading per sensor, last 20 events',
         '  GET /events  Server-Sent Events stream: replays last 20 events, then live ticks/events',
         '  GET /logs    today\'s full JSONL log (application/x-ndjson)',
+        '  GET /logs.csv today\'s tick readings as CSV (attachment: widget-YYYYMMDD.csv)',
+        '  GET /diag    diagnostic report: versions, uptime, per-sensor min/max/avg, event counts',
         '',
         'Message schema (rendered by the widget, streamed here):',
         '  tick:  { "type": "tick", "sensor": "CPU", "value": 61.2, "status": "ok", "ts": 1730000000000 }',
@@ -149,6 +169,65 @@ if (!gotLock) {
       return;
     }
 
+    if (req.method === 'GET' && url === '/logs.csv') {
+      const file = currentLogFile();
+      if (!fs.existsSync(file)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('no log file for today yet — the widget has not emitted any readings\n');
+        return;
+      }
+      const csvName = path.basename(file).replace(/\.jsonl$/, '.csv');
+      const lines = ['ts_iso,sensor,value,status'];
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.type !== 'tick') continue;
+        lines.push([
+          new Date(msg.ts).toISOString(),
+          msg.sensor,
+          msg.value,
+          msg.status
+        ].join(','));
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${csvName}"`
+      });
+      res.end(lines.join('\r\n') + '\r\n');
+      return;
+    }
+
+    if (req.method === 'GET' && url === '/diag') {
+      const perSensor = {};
+      for (const [name, cur] of Object.entries(sensors)) {
+        const st = sensorStats[name];
+        perSensor[name] = {
+          value: cur.value,
+          status: cur.status,
+          min: st && st.count ? Math.round(st.min * 10) / 10 : null,
+          max: st && st.count ? Math.round(st.max * 10) / 10 : null,
+          avg: st && st.count ? Math.round((st.sum / st.count) * 10) / 10 : null,
+          samples: st ? st.count : 0
+        };
+      }
+      sendJson(res, {
+        app: { name: pkg.name, version: pkg.version },
+        versions: {
+          electron: process.versions.electron,
+          chrome: process.versions.chrome,
+          node: process.versions.node
+        },
+        platform: process.platform,
+        arch: process.arch,
+        uptime_s: Math.round((Date.now() - startedAt) / 1000),
+        sensors: perSensor,
+        event_counts: eventCounts,
+        log_file: currentLogFile()
+      });
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('not found — try GET / for the endpoint index\n');
   }
@@ -166,6 +245,120 @@ if (!gotLock) {
     monitorServer.listen(MONITOR_PORT, '127.0.0.1', () => {
       console.log(`vitals monitor listening on http://127.0.0.1:${MONITOR_PORT}`);
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // System tray — 16x16 PNG generated in-memory (no image files needed):
+  // phosphor-green field with a dark thermometer and red "mercury".
+  // ---------------------------------------------------------------------------
+
+  let tray = null;
+
+  function crc32(buf) {
+    let table = crc32.table;
+    if (!table) {
+      table = crc32.table = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        table[n] = c >>> 0;
+      }
+    }
+    let crc = 0xffffffff;
+    for (const b of buf) crc = table[(crc ^ b) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  function pngChunk(type, data) {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  }
+
+  function makeTrayIconPng() {
+    const W = 16, H = 16;
+    const raw = Buffer.alloc(H * (1 + W * 3));
+    for (let y = 0; y < H; y++) {
+      const row = y * (1 + W * 3);
+      raw[row] = 0; // scanline filter: none
+      for (let x = 0; x < W; x++) {
+        const p = row + 1 + x * 3;
+        // base: phosphor green with a darker 1px border
+        let r = 0x2a, g = 0xd0, b = 0x2a;
+        if (x === 0 || y === 0 || x === W - 1 || y === H - 1) { r = 0x0a; g = 0x40; b = 0x0a; }
+        // thermometer: dark tube (x 6..9, y 2..12) + round bulb centered (7.5, 12.5)
+        const dx = x - 7.5, dy = y - 12.5;
+        const inTube = x >= 6 && x <= 9 && y >= 2 && y <= 12;
+        const inBulb = dx * dx + dy * dy <= 6.25;
+        if (inTube || inBulb) { r = 0x05; g = 0x25; b = 0x05; }
+        // red "mercury": inner tube column + bulb core
+        const inMercuryTube = (x === 7 || x === 8) && y >= 7 && y <= 12;
+        const inMercuryBulb = dx * dx + dy * dy <= 2.25;
+        if (inMercuryTube || inMercuryBulb) { r = 0xff; g = 0x33; b = 0x33; }
+        raw[p] = r; raw[p + 1] = g; raw[p + 2] = b;
+      }
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(W, 0);
+    ihdr.writeUInt32BE(H, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // color type: truecolor RGB
+    // bytes 10..12 (compression/filter/interlace) stay 0
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      pngChunk('IHDR', ihdr),
+      pngChunk('IDAT', zlib.deflateSync(raw)),
+      pngChunk('IEND', Buffer.alloc(0))
+    ]);
+  }
+
+  // Tooltip: hottest sensor first, e.g. "GPU 71°C | CPU 62°C | ...".
+  function trayTooltip() {
+    const parts = Object.entries(sensors)
+      .sort((a, b) => b[1].value - a[1].value)
+      .map(([name, s]) => `${name} ${Math.round(s.value)}°C`);
+    return parts.length ? parts.join(' | ') : 'VITAL TEMPS — starting…';
+  }
+
+  function toggleWindow() {
+    if (!win) { createWindow(); return; }
+    if (win.isVisible()) {
+      win.hide();
+    } else {
+      win.show();
+      win.focus();
+    }
+  }
+
+  function rebuildTrayMenu() {
+    if (!tray) return;
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Show/Hide Widget', click: toggleWindow },
+      {
+        label: 'Always on Top',
+        type: 'checkbox',
+        checked: win ? win.isAlwaysOnTop() : true,
+        click: (item) => { if (win) win.setAlwaysOnTop(item.checked); }
+      },
+      {
+        label: 'Launch at Login',
+        type: 'checkbox',
+        checked: app.getLoginItemSettings().openAtLogin,
+        click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked })
+      },
+      { type: 'separator' },
+      { label: 'Quit', click: () => app.quit() }
+    ]));
+  }
+
+  function createTray() {
+    tray = new Tray(nativeImage.createFromBuffer(makeTrayIconPng()));
+    tray.setToolTip('VITAL TEMPS');
+    tray.on('click', toggleWindow);
+    rebuildTrayMenu();
   }
 
   // ---------------------------------------------------------------------------
@@ -232,6 +425,7 @@ if (!gotLock) {
 
     startMonitorServer();
     createWindow();
+    createTray();
   });
 
   app.on('will-quit', () => {

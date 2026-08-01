@@ -15,7 +15,10 @@
 
   <header class="site-header">
     <h1 class="site-title">VITAL TEMPS</h1>
-    <div class="rec-indicator"><span class="rec-dot">●</span> REC</div>
+    <div class="header-controls">
+      <button id="units-toggle" class="units-toggle" type="button" aria-label="Toggle temperature units">°C</button>
+      <div class="rec-indicator"><span class="rec-dot">●</span> REC</div>
+    </div>
   </header>
 
   <main class="panels">
@@ -30,6 +33,9 @@
       <div id="temp-grid"></div>
     </section>
 
+    <!-- Self-contained feature modules (fans.js, alerts.js) inject their panels here -->
+    <div id="extras"></div>
+
     <section class="panel log-panel" aria-label="System log">
       <div class="panel-label">SYSTEM LOG</div>
       <div id="system-log"></div>
@@ -37,6 +43,8 @@
   </main>
 
   <script src="logger.js" defer></script>
+  <script src="fans.js" defer></script>
+  <script src="alerts.js" defer></script>
   <script src="temps.js" defer></script>
   <script src="clock.js" defer></script>
 </body>

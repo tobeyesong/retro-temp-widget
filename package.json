@@ -22,7 +22,9 @@
       "styles.css",
       "clock.js",
       "temps.js",
-      "logger.js"
+      "logger.js",
+      "fans.js",
+      "alerts.js"
     ],
     "directories": {
       "output": "dist"
