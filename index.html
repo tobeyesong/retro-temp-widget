@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VITAL TEMPS — System Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- CRT overlay: scanlines + vignette -->
+  <div class="crt-overlay" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <h1 class="site-title">VITAL TEMPS</h1>
+    <div class="rec-indicator"><span class="rec-dot">●</span> REC</div>
+  </header>
+
+  <main class="panels">
+    <section class="panel clock-panel" aria-label="Clock">
+      <div class="panel-label">SYS.CLOCK</div>
+      <canvas id="pixel-clock" width="240" height="64"></canvas>
+      <div id="clock-date"></div>
+    </section>
+
+    <section class="panel temp-panel" aria-label="Temperatures">
+      <div class="panel-label">THERMAL.SENSORS</div>
+      <div id="temp-grid"></div>
+    </section>
+  </main>
+
+  <script src="temps.js" defer></script>
+  <script src="clock.js" defer></script>
+</body>
+</html>
