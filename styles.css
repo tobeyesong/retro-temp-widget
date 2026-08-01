@@ -273,6 +273,64 @@ body {
   filter: drop-shadow(0 0 3px rgba(51, 255, 51, 0.35));
 }
 
+/* ============ System log panel ============ */
+#system-log {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 2px solid var(--panel-border);
+  background: #050805;
+  padding: 10px 12px;
+  font-family: var(--font-body);
+  font-size: 18px;
+  line-height: 1.3;
+  letter-spacing: 1px;
+  box-shadow:
+    inset 1px 1px 0 rgba(51, 255, 51, 0.10),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.6);
+}
+
+/* thin phosphor scrollbar */
+#system-log::-webkit-scrollbar {
+  width: 6px;
+}
+
+#system-log::-webkit-scrollbar-track {
+  background: #050805;
+}
+
+#system-log::-webkit-scrollbar-thumb {
+  background: var(--green-dim);
+}
+
+#system-log::-webkit-scrollbar-thumb:hover {
+  background: var(--green);
+}
+
+.log-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.log-line + .log-line {
+  margin-top: 2px;
+}
+
+/* level colors, matching the sensor status palette */
+.log-line.level-info {
+  color: var(--green);
+  text-shadow: 0 0 4px rgba(51, 255, 51, 0.5);
+}
+
+.log-line.level-warn {
+  color: var(--amber);
+  text-shadow: 0 0 4px rgba(255, 176, 0, 0.5);
+}
+
+.log-line.level-crit {
+  color: var(--red);
+  text-shadow: 0 0 6px rgba(255, 51, 51, 0.6);
+}
+
 /* ============ Electron desktop widget: drag region ============
    The desktop build (main.js) uses a frameless window, so the page
    itself provides the drag handle. Plain browsers ignore these

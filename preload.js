@@ -1,0 +1,12 @@
+// VITAL TEMPS — preload bridge
+// Exposes a minimal, read-only send channel so the renderer (logger.js)
+// can forward vitals events/ticks to the main process.
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('vitalsBridge', {
+  // msg shapes:
+  //   { type: 'event', ts, level, text, cause? }  — derived log event
+  //   { type: 'tick', sensor, value, status, ts } — raw sensor reading
+  send: (msg) => ipcRenderer.send('vitals', msg)
+});

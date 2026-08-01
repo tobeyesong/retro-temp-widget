@@ -17,10 +17,12 @@
     "productName": "VitalTemps Widget",
     "files": [
       "main.js",
+      "preload.js",
       "index.html",
       "styles.css",
       "clock.js",
-      "temps.js"
+      "temps.js",
+      "logger.js"
     ],
     "directories": {
       "output": "dist"

@@ -49,10 +49,70 @@ Widget controls:
 - **Right-click** → Close, or press **Esc** to close the window.
 - **Ctrl+Q** quits the app.
 
+## Real-time monitoring (LLM/agent connection)
+
+While the Electron app is running, the main process exposes a local, read-only
+monitoring server on `http://127.0.0.1:7331` (loopback only, no dependencies).
+It only runs while the widget app is running — quitting the widget shuts it down.
+
+Endpoints:
+
+- `GET /` — plain-text index of the endpoints (start here)
+- `GET /health` — liveness check, returns `{"ok": true}`
+- `GET /state` — JSON snapshot: uptime, latest reading per sensor, last 20 events
+- `GET /events` — Server-Sent Events stream: replays the last 20 events on
+  connect, then pushes every new tick/event live
+- `GET /logs` — today's full JSONL log (`application/x-ndjson`), 404 if the
+  widget hasn't emitted anything yet today
+
+Examples:
+
+```sh
+# liveness
+curl http://127.0.0.1:7331/health
+
+# one-shot snapshot of sensors + recent events
+curl http://127.0.0.1:7331/state
+
+# watch the widget live (Ctrl+C to stop)
+curl -N http://127.0.0.1:7331/events
+
+# pull today's full log
+curl http://127.0.0.1:7331/logs
+```
+
+### Message schema
+
+Every sensor reading and derived log event is a single JSON object:
+
+```jsonc
+// tick — one per sensor reading
+{ "type": "tick", "sensor": "CPU", "value": 61.2, "status": "ok", "ts": 1730000000000 }
+
+// event — derived log line; "cause" is an optional causal annotation
+// explaining what likely triggered it (e.g. the preceding reading or event)
+{ "type": "event", "ts": 1730000000000, "level": "warn",
+  "text": "CPU crossed warn threshold",
+  "cause": "possible cause: CPU rose 12.4°C within 30s" }
+```
+
+`status` is one of `ok` / `warn` / `crit`; `level` follows the same severity idea.
+`ts` is milliseconds since the Unix epoch.
+
+### Log files
+
+Every tick and event is also appended as JSONL (one JSON object per line) to
+`logs/widget-<YYYYMMDD>.jsonl`:
+
+- **Development** (`npm start`): `logs/` inside the project directory
+- **Packaged build**: `logs/` under Electron's `userData` directory
+  (e.g. `%APPDATA%/retro-temp-widget/logs`)
+
 ## Files
 
 - `index.html` — page structure (clock panel + temp grid)
 - `styles.css` — full retro CRT theme
 - `clock.js` — canvas pixel clock (5×7 bitmap font)
 - `temps.js` — sensor simulation, gauges, sparklines
-- `main.js` — Electron main process (frameless widget window)
+- `main.js` — Electron main process (frameless widget window + monitor server)
+- `preload.js` — contextBridge exposing `window.vitalsBridge.send()` to the renderer

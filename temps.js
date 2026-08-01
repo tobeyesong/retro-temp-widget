@@ -118,6 +118,14 @@ document.addEventListener('DOMContentLoaded', function () {
       setStatus(s.fillEl, status);
 
       drawSparkline(s);
+
+      // Report every tick to the vitals logger (no-op if logger.js absent).
+      window.VitalsLogger && window.VitalsLogger.record({
+        sensor: s.name,
+        value: shown,
+        status: status.replace('status-', ''),
+        ts: Date.now()
+      });
     });
   }
 
