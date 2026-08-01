@@ -1,0 +1,35 @@
+{
+  "name": "retro-temp-widget",
+  "version": "1.0.0",
+  "description": "Retro CRT-styled temperature widget — desktop edition (Electron)",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^37.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.tobeyesong.vitaltemps",
+    "productName": "VitalTemps Widget",
+    "files": [
+      "main.js",
+      "index.html",
+      "styles.css",
+      "clock.js",
+      "temps.js"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "portable"
+    },
+    "portable": {
+      "artifactName": "VitalTemps-Widget-1.0.0.exe"
+    }
+  }
+}
