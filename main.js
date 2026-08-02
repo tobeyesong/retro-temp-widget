@@ -5,7 +5,7 @@
 const { app, BrowserWindow, Menu, Tray, nativeImage, ipcMain } = require('electron');
 const http = require('http');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -105,6 +105,75 @@ if (!gotLock) {
   let latestSysStats = null;
   let prevCpuTimes = null;
 
+  // Real disk/network telemetry via a single long-lived `typeperf` process
+  // streaming Windows performance counters as CSV every 2s:
+  //   column 1 = "\PhysicalDisk(_Total)\% Disk Time" (capped 0-100)
+  //   columns 2..N = per-interface "\Network Interface(*)\Bytes Total/sec" (summed)
+  // If typeperf fails (non-zero exit, spawn error — e.g. localized counter names),
+  // both values go null and the spawn is retried after 30s.
+  let latestDiskNet = { diskPct: null, netBytesPerSec: null };
+  let typeperfChild = null;
+  let typeperfQuitting = false;
+
+  function parseTypeperfLine(line) {
+    // CSV with simple quoted values: "ts","disk","net1","net2",...
+    const cols = [];
+    const re = /"([^"]*)"/g;
+    let m;
+    while ((m = re.exec(line)) !== null) cols.push(m[1]);
+    if (cols.length < 2) return;
+    const disk = Number(cols[1]);
+    let net = 0;
+    for (let i = 2; i < cols.length; i++) {
+      const v = Number(cols[i]);
+      if (Number.isNaN(v)) return;
+      net += v;
+    }
+    if (Number.isNaN(disk)) return;
+    latestDiskNet = {
+      diskPct: Math.max(0, Math.min(100, Math.round(disk))),
+      netBytesPerSec: Math.round(net)
+    };
+  }
+
+  function startTypeperf() {
+    let child;
+    try {
+      child = spawn('typeperf', [
+        '\\PhysicalDisk(_Total)\\% Disk Time',
+        '\\Network Interface(*)\\Bytes Total/sec',
+        '-si', '2'
+      ], { windowsHide: true });
+    } catch {
+      latestDiskNet = { diskPct: null, netBytesPerSec: null };
+      setTimeout(startTypeperf, 30000);
+      return;
+    }
+    typeperfChild = child;
+
+    let buf = '';
+    let sawHeader = false;
+    child.stdout.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        if (!sawHeader) { sawHeader = true; continue; } // CSV header row
+        parseTypeperfLine(line);
+      }
+    });
+
+    child.on('error', () => { /* handled by 'close' below */ });
+    child.on('close', () => {
+      if (typeperfChild === child) typeperfChild = null;
+      latestDiskNet = { diskPct: null, netBytesPerSec: null };
+      // Retry later in case the counters/locale are transiently unavailable.
+      if (!typeperfQuitting) setTimeout(startTypeperf, 30000);
+    });
+  }
+
   // Real NVIDIA GPU telemetry via nvidia-smi. On failure keep the last good
   // value; if nvidia-smi is missing entirely (ENOENT), stop retrying and
   // report gpu: null. Never throws — the sampler interval must not stall.
@@ -166,6 +235,8 @@ if (!gotLock) {
       memUsedMb: Math.round(memUsedMb),
       memTotalMb: Math.round(memTotalMb),
       memPct: Math.round((memUsedMb / memTotalMb) * 100),
+      diskPct: latestDiskNet.diskPct,
+      netBytesPerSec: latestDiskNet.netBytesPerSec,
       gpu: latestGpuStats
     };
 
@@ -175,6 +246,10 @@ if (!gotLock) {
       type: 'sys',
       cpuPct: latestSysStats.cpuPct,
       memPct: latestSysStats.memPct,
+      diskPct: latestSysStats.diskPct,
+      netKBs: latestSysStats.netBytesPerSec == null
+        ? null
+        : Math.round(latestSysStats.netBytesPerSec / 1024),
       gpuTempC: gpu ? gpu.tempC : null,
       gpuUtilPct: gpu ? gpu.utilPct : null,
       gpuFanPct: gpu ? gpu.fanPct : null,
@@ -187,7 +262,7 @@ if (!gotLock) {
     if (tray) tray.setToolTip(trayTooltip());
   }
 
-  ipcMain.handle('sys-stats', () => latestSysStats || { cpuPct: 0, memUsedMb: 0, memTotalMb: 0, memPct: 0, gpu: null });
+  ipcMain.handle('sys-stats', () => latestSysStats || { cpuPct: 0, memUsedMb: 0, memTotalMb: 0, memPct: 0, diskPct: null, netBytesPerSec: null, gpu: null });
 
   // ---------------------------------------------------------------------------
   // HTTP + SSE monitor server (Node built-ins only)
@@ -532,6 +607,7 @@ if (!gotLock) {
     Menu.setApplicationMenu(menu);
 
     startMonitorServer();
+    startTypeperf();
     sampleSysStats();
     setInterval(sampleSysStats, 2000);
     sampleGpuStats();
@@ -541,6 +617,11 @@ if (!gotLock) {
   });
 
   app.on('will-quit', () => {
+    typeperfQuitting = true;
+    if (typeperfChild) {
+      try { typeperfChild.kill(); } catch { /* already gone */ }
+      typeperfChild = null;
+    }
     for (const res of sseClients) {
       try { res.end(); } catch { /* already gone */ }
     }

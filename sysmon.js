@@ -3,13 +3,18 @@
    along with its own scoped CSS (everything under .sysmon-panel, no
    collisions), like alerts.js does.
 
-   Two LED-style rows (CPU and MEM), same segmented bar idiom as the temp
-   sensor bars: green <60%, amber 60-85%, red >85%. The MEM row also shows
-   absolute 'used/total GB' with one decimal.
+   Four LED-style rows (CPU, MEM, DISK, NET), same segmented bar idiom as
+   the temp sensor bars: green <60%, amber 60-85%, red >85%. The MEM row
+   also shows absolute 'used/total GB' with one decimal. DISK is a plain
+   percentage bar like CPU/MEM. NET has no percentage semantics: it shows
+   formatted throughput ('850 B/s', '245 KB/s', '12.4 MB/s') and its bar is
+   scaled against a 1 Gbps link (125000000 bytes/s = 100%). Either may be
+   null (unavailable) — then it shows '--' and an empty bar.
 
    Data source:
      - Electron: window.vitalsBridge.getSysStats() (returns a Promise
-       resolving to { cpuPct, memUsedMb, memTotalMb, memPct }) polled every
+       resolving to { cpuPct, memUsedMb, memTotalMb, memPct, diskPct,
+       netBytesPerSec }) polled every
        2s for REAL system stats. Rejections fall back to the last good
        values and never throw.
      - Plain browser (no bridge): honest no-data state — nothing is
@@ -31,6 +36,15 @@
     if (pct > 85) return 'crit';
     if (pct >= 60) return 'warn';
     return 'ok';
+  }
+
+  var NET_FULL_SCALE_BPS = 125000000; // 1 Gbps link = 100% of the NET bar
+
+  // Human-readable throughput: '850 B/s', '245 KB/s', '12.4 MB/s'.
+  function formatBps(bytesPerSec) {
+    if (bytesPerSec < 1024) return Math.round(bytesPerSec) + ' B/s';
+    if (bytesPerSec < 1024 * 1024) return Math.round(bytesPerSec / 1024) + ' KB/s';
+    return (bytesPerSec / (1024 * 1024)).toFixed(1) + ' MB/s';
   }
 
   // Forward an event to the Electron main process when the preload bridge
@@ -123,7 +137,12 @@
     }
 
     container.appendChild(panel);
-    return { cpu: makeRow('CPU', false), mem: makeRow('MEM', true) };
+    return {
+      cpu: makeRow('CPU', false),
+      mem: makeRow('MEM', true),
+      disk: makeRow('DISK', false),
+      net: makeRow('NET', false)
+    };
   }
 
   // No bridge (plain browser): no real data exists — show an honest
@@ -134,6 +153,10 @@
     rows.mem.pctEl.textContent = '--';
     rows.mem.fill.style.width = '0%';
     rows.mem.detailEl.textContent = 'run the desktop app for real stats';
+    rows.disk.pctEl.textContent = '--';
+    rows.disk.fill.style.width = '0%';
+    rows.net.pctEl.textContent = '--';
+    rows.net.fill.style.width = '0%';
   }
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -170,6 +193,39 @@
       rows.mem.detailEl.textContent =
         (stats.memUsedMb / 1024).toFixed(1) + '/' +
         (stats.memTotalMb / 1024).toFixed(1) + ' GB';
+
+      // DISK: plain percentage bar like CPU/MEM; null = unavailable.
+      if (typeof stats.diskPct === 'number') {
+        var diskPct = Math.max(0, Math.min(100, stats.diskPct));
+        var diskStatus = statusFor(diskPct);
+        rows.disk.pctEl.textContent = Math.round(diskPct) + '%';
+        rows.disk.pctEl.className = 'sysmon-pct' +
+          (diskStatus === 'ok' ? '' : ' status-' + diskStatus);
+        rows.disk.fill.className = 'sysmon-bar-fill status-' + diskStatus;
+        rows.disk.fill.style.width = diskPct + '%';
+      } else {
+        rows.disk.pctEl.textContent = '--';
+        rows.disk.pctEl.className = 'sysmon-pct';
+        rows.disk.fill.className = 'sysmon-bar-fill status-ok';
+        rows.disk.fill.style.width = '0%';
+      }
+
+      // NET: throughput text, bar scaled against a 1 Gbps link; null = unavailable.
+      if (typeof stats.netBytesPerSec === 'number') {
+        var netPct = Math.max(0, Math.min(100,
+          stats.netBytesPerSec / NET_FULL_SCALE_BPS * 100));
+        var netStatus = statusFor(netPct);
+        rows.net.pctEl.textContent = formatBps(stats.netBytesPerSec);
+        rows.net.pctEl.className = 'sysmon-pct' +
+          (netStatus === 'ok' ? '' : ' status-' + netStatus);
+        rows.net.fill.className = 'sysmon-bar-fill status-' + netStatus;
+        rows.net.fill.style.width = netPct + '%';
+      } else {
+        rows.net.pctEl.textContent = '--';
+        rows.net.pctEl.className = 'sysmon-pct';
+        rows.net.fill.className = 'sysmon-bar-fill status-ok';
+        rows.net.fill.style.width = '0%';
+      }
 
       var now = Date.now();
       checkHigh(cpuWatch, cpuPct, 'CPU LOAD', now);
