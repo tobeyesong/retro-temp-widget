@@ -21,6 +21,8 @@ dependency-free static site (plain HTML/CSS/JS).
   beep, desktop notifications, mute toggle.
 - **Desktop extras (Electron)** — system tray with live temps, launch-at-login and
   always-on-top toggles, CSV log export and diagnostics endpoints.
+- **System load panel** — real CPU % and memory usage (from the OS when running under
+  Electron; simulated in a plain browser), LED bars, sustained high-load warnings.
 
 ## Run it
 

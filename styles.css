@@ -381,9 +381,11 @@ body {
 
 /* ============ Electron desktop widget: drag region ============
    The desktop build (main.js) uses a frameless window, so the page
-   itself provides the drag handle. Plain browsers ignore these
-   -webkit-app-region rules entirely. */
-body {
+   itself provides drag handles. Keep the drag region OFF body so
+   wheel/drag scrolling works normally; drag via header + panel
+   labels instead. Plain browsers ignore these rules entirely. */
+.site-header,
+.panel-label {
   -webkit-app-region: drag;
 }
 

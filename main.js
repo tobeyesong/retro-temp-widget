@@ -4,6 +4,7 @@
 
 const { app, BrowserWindow, Menu, Tray, nativeImage, ipcMain } = require('electron');
 const http = require('http');
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -87,6 +88,53 @@ if (!gotLock) {
   ipcMain.on('vitals', (_event, msg) => recordVitals(msg));
 
   // ---------------------------------------------------------------------------
+  // System stats (real CPU/memory from Node's os module)
+  // Sampled every 2s; cpuPct comes from os.cpus() time deltas between samples,
+  // so the first sample falls back to a loadavg-based estimate (0 on Windows,
+  // where loadavg is always [0,0,0] — real values appear from the 2nd sample).
+  // ---------------------------------------------------------------------------
+
+  let latestSysStats = null;
+  let prevCpuTimes = null;
+
+  function sampleSysStats() {
+    const cpus = os.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of cpus) {
+      idle += cpu.times.idle;
+      total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
+    }
+
+    let cpuPct;
+    if (prevCpuTimes && total > prevCpuTimes.total) {
+      cpuPct = (1 - (idle - prevCpuTimes.idle) / (total - prevCpuTimes.total)) * 100;
+    } else {
+      // First sample: loadavg estimate (fraction of 1-min load over core count).
+      cpuPct = Math.min(100, (os.loadavg()[0] / Math.max(1, cpus.length)) * 100);
+    }
+    prevCpuTimes = { idle, total };
+
+    const memTotalMb = os.totalmem() / 1048576;
+    const memUsedMb = memTotalMb - os.freemem() / 1048576;
+
+    latestSysStats = {
+      cpuPct: Math.max(0, Math.min(100, Math.round(cpuPct))),
+      memUsedMb: Math.round(memUsedMb),
+      memTotalMb: Math.round(memTotalMb),
+      memPct: Math.round((memUsedMb / memTotalMb) * 100)
+    };
+
+    // Stream to SSE clients only — too noisy for the JSONL log.
+    const line = `data: ${JSON.stringify({ type: 'sys', cpuPct: latestSysStats.cpuPct, memPct: latestSysStats.memPct, ts: Date.now() })}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(line); } catch { /* client vanished; 'close' will clean up */ }
+    }
+  }
+
+  ipcMain.handle('sys-stats', () => latestSysStats || { cpuPct: 0, memUsedMb: 0, memTotalMb: 0, memPct: 0 });
+
+  // ---------------------------------------------------------------------------
   // HTTP + SSE monitor server (Node built-ins only)
   // ---------------------------------------------------------------------------
 
@@ -110,7 +158,7 @@ if (!gotLock) {
         'Endpoints:',
         '  GET /        this help text',
         '  GET /health  {"ok":true} liveness check',
-        '  GET /state   JSON snapshot: uptime, latest reading per sensor, last 20 events',
+        '  GET /state   JSON snapshot: uptime, real sys CPU/mem, latest reading per sensor, last 20 events',
         '  GET /events  Server-Sent Events stream: replays last 20 events, then live ticks/events',
         '  GET /logs    today\'s full JSONL log (application/x-ndjson)',
         '  GET /logs.csv today\'s tick readings as CSV (attachment: widget-YYYYMMDD.csv)',
@@ -136,6 +184,7 @@ if (!gotLock) {
     if (req.method === 'GET' && url === '/state') {
       sendJson(res, {
         uptime_s: Math.round((Date.now() - startedAt) / 1000),
+        sys: latestSysStats,
         sensors,
         recent_events: events.slice(-20)
       });
@@ -221,6 +270,7 @@ if (!gotLock) {
         platform: process.platform,
         arch: process.arch,
         uptime_s: Math.round((Date.now() - startedAt) / 1000),
+        sys: latestSysStats,
         sensors: perSensor,
         event_counts: eventCounts,
         log_file: currentLogFile()
@@ -368,7 +418,7 @@ if (!gotLock) {
   function createWindow() {
     win = new BrowserWindow({
       width: 520,
-      height: 420,
+      height: 640,
       minWidth: 360,
       minHeight: 300,
       frame: false,
@@ -424,6 +474,8 @@ if (!gotLock) {
     Menu.setApplicationMenu(menu);
 
     startMonitorServer();
+    sampleSysStats();
+    setInterval(sampleSysStats, 2000);
     createWindow();
     createTray();
   });

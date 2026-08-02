@@ -24,7 +24,8 @@
       "temps.js",
       "logger.js",
       "fans.js",
-      "alerts.js"
+      "alerts.js",
+      "sysmon.js"
     ],
     "directories": {
       "output": "dist"
