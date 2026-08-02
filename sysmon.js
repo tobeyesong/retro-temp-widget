@@ -1,7 +1,7 @@
 /* sysmon.js — CPU / memory load panel (SYS.LOAD).
    Self-contained: injects a .sysmon-panel into #extras on DOMContentLoaded
    along with its own scoped CSS (everything under .sysmon-panel, no
-   collisions), like fans.js and alerts.js do.
+   collisions), like alerts.js does.
 
    Two LED-style rows (CPU and MEM), same segmented bar idiom as the temp
    sensor bars: green <60%, amber 60-85%, red >85%. The MEM row also shows
@@ -12,16 +12,15 @@
        resolving to { cpuPct, memUsedMb, memTotalMb, memPct }) polled every
        2s for REAL system stats. Rejections fall back to the last good
        values and never throw.
-     - Plain browser (no bridge): simulated — cpuPct random-walks 15-70%,
-       memPct drifts slowly around 55% of an assumed 16 GB.
+     - Plain browser (no bridge): honest no-data state — nothing is
+       fabricated.
 
    Sends a warn event via window.vitalsBridge.send when cpuPct or memPct
    stays >90% for 60s continuously, rate-limited to one event per 5 min per
    metric. All bridge calls are guarded so nothing throws when absent. */
 
 (function () {
-  var TICK_MS = 2000;          // poll/sim update rate
-  var SIM_MEM_TOTAL_MB = 16384; // assumed 16 GB for the browser simulation
+  var TICK_MS = 2000;          // poll rate
 
   var HIGH_PCT = 90;           // sustained-above-this triggers a warn event
   var HIGH_HOLD_MS = 60000;    // ...held continuously for this long
@@ -127,25 +126,14 @@
     return { cpu: makeRow('CPU', false), mem: makeRow('MEM', true) };
   }
 
-  // Browser-only simulation: CPU random-walks 15-70%, memory drifts slowly
-  // around 55% of an assumed 16 GB.
-  function makeSim() {
-    var cpu = 40;
-    var memPct = 55;
-    return function () {
-      cpu += (Math.random() - 0.5) * 14;
-      if (cpu < 15) cpu = 15 + (15 - cpu);
-      if (cpu > 70) cpu = 70 - (cpu - 70);
-      memPct += (Math.random() - 0.5) * 2;
-      memPct += (55 - memPct) * 0.05; // gentle pull back toward the mean
-      memPct = Math.max(35, Math.min(75, memPct));
-      return {
-        cpuPct: cpu,
-        memPct: memPct,
-        memUsedMb: (memPct / 100) * SIM_MEM_TOTAL_MB,
-        memTotalMb: SIM_MEM_TOTAL_MB
-      };
-    };
+  // No bridge (plain browser): no real data exists — show an honest
+  // no-data state instead of fabricating numbers.
+  function renderNoData(rows) {
+    rows.cpu.pctEl.textContent = '--';
+    rows.cpu.fill.style.width = '0%';
+    rows.mem.pctEl.textContent = '--';
+    rows.mem.fill.style.width = '0%';
+    rows.mem.detailEl.textContent = 'run the desktop app for real stats';
   }
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -161,8 +149,6 @@
       return window.vitalsBridge &&
         typeof window.vitalsBridge.getSysStats === 'function';
     }
-
-    var simulate = makeSim();
 
     function render(stats) {
       var cpuPct = Math.max(0, Math.min(100, stats.cpuPct));
@@ -206,16 +192,17 @@
               render(stats);
             } else if (lastGood) {
               render(lastGood); // malformed payload: keep last good values
+            } else {
+              renderNoData(rows);
             }
           }, function () {
             if (lastGood) render(lastGood); // rejection: keep last good values
+            else renderNoData(rows);
           });
           return;
         }
       }
-      var sim = simulate();
-      lastGood = sim;
-      render(sim);
+      renderNoData(rows); // no bridge: no real data to show
     }
 
     tick(); // paint initial state immediately

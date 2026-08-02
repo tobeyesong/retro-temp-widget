@@ -1,14 +1,23 @@
-/* temps.js — simulated vital temperature monitor for the retro widget.
-   Fills #temp-grid with sensor cards (per shared contract) and random-walks
-   each reading every 2 seconds, updating value, status classes, bar width,
-   a pixelated sparkline of the last 30 readings, and a MIN/MAX/AVG stats
-   line. Also owns the °C/°F units toggle in the header: internal values stay
-   in °C everywhere (logger, bridge, thresholds, stats); only the displayed
+/* temps.js — REAL GPU temperature monitor for the retro widget.
+   Fills #temp-grid with a single GPU card fed exclusively by real readings
+   from the Electron main process (nvidia-smi) via
+   window.vitalsBridge.getSysStats(), polled every 2 seconds. The card shows
+   the GPU name, current temperature, status classes (ok/warn/crit at
+   70/85°C), an LED-style bar (temp as % of 100), a pixelated sparkline of
+   the last 30 real samples, a MIN/MAX/AVG stats line, and a sub-line with
+   real utilization / fan speed / VRAM usage.
+
+   No simulation anywhere: in a plain browser (no bridge) or when the
+   payload has no GPU, the card honestly reports that no real sensor data is
+   available and nothing is logged or fabricated.
+
+   Also owns the °C/°F units toggle in the header: internal values stay in
+   °C everywhere (logger, bridge, thresholds, stats); only the displayed
    numbers are converted. */
 
 /* Units module is defined immediately (not on DOMContentLoaded) so every
-   other script — fans.js, alerts.js, clock.js — can rely on
-   window.VitalsUnits no matter when their handlers run. */
+   other script — alerts.js, clock.js — can rely on window.VitalsUnits no
+   matter when their handlers run. */
 (function () {
   var STORAGE_KEY = 'vitals-units';
   var unit = 'C';
@@ -43,95 +52,124 @@ document.addEventListener('DOMContentLoaded', function () {
   var HISTORY_LEN = 30;
   var TICK_MS = 2000;
   var MAX_TEMP = 100; // bar width = temp as % of 100
+  var WARN_C = 70;
+  var CRIT_C = 85;
 
-  var sensors = [
-    { name: 'CPU', base: 55, warn: 70, crit: 85 },
-    { name: 'GPU', base: 62, warn: 70, crit: 85 },
-    { name: 'NVMe SSD', base: 45, warn: 60, crit: 75 },
-    { name: 'AMBIENT', base: 28, warn: 35, crit: 45 }
-  ];
+  var NO_DATA_MSG =
+    'NO REAL SENSOR DATA — run the desktop app (nvidia-smi required)';
 
-  // Build a card per sensor, exactly matching the shared contract structure.
-  sensors.forEach(function (s) {
-    s.temp = s.base;
-    s.history = [];
-    for (var i = 0; i < HISTORY_LEN; i++) s.history.push(s.base);
+  // Real readings only; starts empty until the first successful poll.
+  var state = {
+    online: false,  // true once at least one real reading arrived
+    name: null,     // GPU model name from nvidia-smi
+    temp: null,     // °C
+    history: [],    // last HISTORY_LEN real temps (°C)
+    min: null,
+    max: null,
+    sum: 0,
+    count: 0,
+    gpu: null       // latest full gpu payload { utilPct, fanPct, ... }
+  };
 
-    // Rolling stats, stored in °C and converted only for display.
-    s.min = s.base;
-    s.max = s.base;
-    s.sum = 0;
-    s.count = 0;
+  /* ---------- card DOM ---------- */
 
-    var card = document.createElement('div');
-    card.className = 'sensor-card';
+  var card = document.createElement('div');
+  card.className = 'sensor-card';
 
-    var nameEl = document.createElement('div');
-    nameEl.className = 'sensor-name';
-    nameEl.textContent = s.name;
+  var nameEl = document.createElement('div');
+  nameEl.className = 'sensor-name';
+  nameEl.textContent = 'GPU';
 
-    var valueEl = document.createElement('div');
-    valueEl.className = 'sensor-value status-ok';
+  var valueEl = document.createElement('div');
+  valueEl.className = 'sensor-value status-ok';
+  valueEl.textContent = '--';
 
-    var bar = document.createElement('div');
-    bar.className = 'sensor-bar';
-    var fill = document.createElement('div');
-    fill.className = 'sensor-bar-fill status-ok';
-    fill.style.width = Math.round(s.temp) + '%';
-    bar.appendChild(fill);
+  var bar = document.createElement('div');
+  bar.className = 'sensor-bar';
+  var fill = document.createElement('div');
+  fill.className = 'sensor-bar-fill status-ok';
+  fill.style.width = '0%';
+  bar.appendChild(fill);
 
-    var spark = document.createElement('canvas');
-    spark.className = 'sparkline';
-    spark.width = 120;
-    spark.height = 24;
+  var spark = document.createElement('canvas');
+  spark.className = 'sparkline';
+  spark.width = 120;
+  spark.height = 24;
+  var ctx = spark.getContext('2d');
 
-    var statsEl = document.createElement('div');
-    statsEl.className = 'sensor-stats';
+  var statsEl = document.createElement('div');
+  statsEl.className = 'sensor-stats';
 
-    card.appendChild(nameEl);
-    card.appendChild(valueEl);
-    card.appendChild(bar);
-    card.appendChild(spark);
-    card.appendChild(statsEl);
-    grid.appendChild(card);
+  var subEl = document.createElement('div');
+  subEl.className = 'sensor-stats'; // reuse the stats line styling
+  subEl.textContent = NO_DATA_MSG;
 
-    s.valueEl = valueEl;
-    s.fillEl = fill;
-    s.statsEl = statsEl;
-    s.ctx = spark.getContext('2d');
-    s.sparkCanvas = spark;
-  });
+  card.appendChild(nameEl);
+  card.appendChild(valueEl);
+  card.appendChild(bar);
+  card.appendChild(spark);
+  card.appendChild(statsEl);
+  card.appendChild(subEl);
+  grid.appendChild(card);
 
-  function statusFor(s, temp) {
-    if (temp >= s.crit) return 'status-crit';
-    if (temp >= s.warn) return 'status-warn';
-    return 'status-ok';
-  }
+  /* ---------- rendering ---------- */
 
   function setStatus(el, status) {
     el.classList.remove('status-ok', 'status-warn', 'status-crit');
     el.classList.add(status);
   }
 
-  // Render everything unit-dependent for one sensor: current value + stats.
-  function renderDisplayed(s) {
+  function statusFor(temp) {
+    if (temp >= CRIT_C) return 'status-crit';
+    if (temp >= WARN_C) return 'status-warn';
+    return 'status-ok';
+  }
+
+  // Render everything unit-dependent: current value + stats line.
+  function renderDisplayed() {
+    if (!state.online) return;
     var U = window.VitalsUnits;
-    s.valueEl.textContent = U.convert(s.temp) + U.label();
-    var avg = s.count > 0 ? s.sum / s.count : s.temp;
-    s.statsEl.textContent =
-      'MIN ' + U.convert(s.min) + '  MAX ' + U.convert(s.max) +
+    valueEl.textContent = U.convert(state.temp) + U.label();
+    var avg = state.sum / state.count;
+    statsEl.textContent =
+      'MIN ' + U.convert(state.min) + '  MAX ' + U.convert(state.max) +
       '  AVG ' + U.convert(avg) + ' ' + U.label();
   }
 
-  function drawSparkline(s) {
-    var ctx = s.ctx;
-    var w = s.sparkCanvas.width;
-    var h = s.sparkCanvas.height;
-    var hist = s.history;
+  function renderSub() {
+    if (!state.online || !state.gpu) {
+      subEl.textContent = NO_DATA_MSG;
+      return;
+    }
+    var g = state.gpu;
+    var util = typeof g.utilPct === 'number' ? Math.round(g.utilPct) + '%' : '--';
+    var fan = typeof g.fanPct === 'number' ? Math.round(g.fanPct) + '%' : '--';
+    var vram = (typeof g.memUsedMb === 'number' && typeof g.memTotalMb === 'number')
+      ? (g.memUsedMb / 1024).toFixed(1) + '/' + (g.memTotalMb / 1024).toFixed(1) + ' GB'
+      : '--';
+    subEl.textContent = 'UTIL ' + util + ' | FAN ' + fan + ' | VRAM ' + vram;
+  }
+
+  function renderOffline() {
+    valueEl.textContent = '--';
+    setStatus(valueEl, 'status-ok');
+    fill.style.width = '0%';
+    setStatus(fill, 'status-ok');
+    statsEl.textContent = '';
+    renderSub();
+    drawSparkline();
+  }
+
+  function drawSparkline() {
+    var w = spark.width;
+    var h = spark.height;
 
     ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#050805';
     ctx.fillRect(0, 0, w, h);
+
+    var hist = state.history;
+    if (!hist.length) return; // nothing real to draw yet
 
     var min = Math.min.apply(null, hist);
     var max = Math.max.apply(null, hist);
@@ -151,45 +189,91 @@ document.addEventListener('DOMContentLoaded', function () {
     ctx.stroke();
   }
 
-  function tick() {
-    sensors.forEach(function (s) {
-      // Random walk ±1.5°C around base, clamped to ±8°C of base and [0, 100].
-      s.temp += (Math.random() * 3 - 1.5);
-      s.temp = Math.max(s.base - 8, Math.min(s.base + 8, s.temp));
-      s.temp = Math.max(0, Math.min(MAX_TEMP, s.temp));
+  /* ---------- real data intake ---------- */
 
-      s.history.push(s.temp);
-      if (s.history.length > HISTORY_LEN) s.history.shift();
+  function hasBridge() {
+    return window.vitalsBridge &&
+      typeof window.vitalsBridge.getSysStats === 'function';
+  }
 
-      // Update rolling stats in °C.
-      if (s.temp < s.min) s.min = s.temp;
-      if (s.temp > s.max) s.max = s.temp;
-      s.sum += s.temp;
-      s.count += 1;
+  // A gpu payload is usable only with a real numeric temperature.
+  function validGpu(g) {
+    return g && typeof g.tempC === 'number' && isFinite(g.tempC);
+  }
 
-      var shown = Math.round(s.temp); // °C — internal/logging value
-      var status = statusFor(s, s.temp);
+  function ingest(gpu) {
+    state.online = true;
+    state.gpu = gpu;
+    state.temp = gpu.tempC;
+    if (typeof gpu.name === 'string' && gpu.name) {
+      state.name = gpu.name;
+      nameEl.textContent = 'GPU — ' + gpu.name;
+    }
 
-      renderDisplayed(s);
-      setStatus(s.valueEl, status);
+    state.history.push(state.temp);
+    if (state.history.length > HISTORY_LEN) state.history.shift();
 
-      s.fillEl.style.width = shown + '%';
-      setStatus(s.fillEl, status);
+    if (state.min === null || state.temp < state.min) state.min = state.temp;
+    if (state.max === null || state.temp > state.max) state.max = state.temp;
+    state.sum += state.temp;
+    state.count += 1;
 
-      drawSparkline(s);
+    var shown = Math.round(state.temp); // °C — internal/logging value
+    var status = statusFor(state.temp);
 
-      // Report every tick to the vitals logger (no-op if logger.js absent).
-      window.VitalsLogger && window.VitalsLogger.record({
-        sensor: s.name,
-        value: shown,
-        status: status.replace('status-', ''),
-        ts: Date.now()
-      });
+    renderDisplayed();
+    setStatus(valueEl, status);
+
+    fill.style.width = Math.max(0, Math.min(MAX_TEMP, shown)) + '%';
+    setStatus(fill, status);
+
+    renderSub();
+    drawSparkline();
+
+    // Report every real reading to the vitals logger (no-op if absent).
+    window.VitalsLogger && window.VitalsLogger.record({
+      sensor: 'GPU',
+      value: shown,
+      status: status.replace('status-', ''),
+      ts: Date.now()
     });
   }
 
+  function tick() {
+    if (!hasBridge()) {
+      renderOffline(); // plain browser: honest empty card, no fabricated data
+      return;
+    }
+    var p;
+    try {
+      p = window.vitalsBridge.getSysStats();
+    } catch (e) {
+      p = null; // a throwing getter is treated like a rejection
+    }
+    if (!p || typeof p.then !== 'function') {
+      renderOffline();
+      return;
+    }
+    p.then(function (stats) {
+      if (stats && validGpu(stats.gpu)) {
+        ingest(stats.gpu);
+      } else {
+        // GPU unreadable (non-NVIDIA / nvidia-smi failed): stay honest.
+        state.online = false;
+        state.gpu = null;
+        renderOffline();
+      }
+    }, function () {
+      state.online = false;
+      state.gpu = null;
+      renderOffline();
+    });
+  }
+
+  /* ---------- units toggle ---------- */
+
   // Header °C/°F toggle: flip the unit, relabel the button, and re-render
-  // every displayed value immediately (stats recompute from stored °C).
+  // the displayed value immediately (stats recompute from stored °C).
   var toggle = document.getElementById('units-toggle');
   if (toggle) {
     toggle.textContent = window.VitalsUnits.label();
@@ -202,9 +286,10 @@ document.addEventListener('DOMContentLoaded', function () {
   // Re-render on any unit change (toggle click or another module calling set).
   window.addEventListener('vitals-units-change', function () {
     if (toggle) toggle.textContent = window.VitalsUnits.label();
-    sensors.forEach(renderDisplayed);
+    renderDisplayed();
   });
 
-  tick(); // paint initial state immediately
+  renderOffline(); // honest initial state until the first real reading
+  tick();
   setInterval(tick, TICK_MS);
 });

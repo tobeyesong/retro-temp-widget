@@ -1,12 +1,23 @@
-# Vital Temps — Retro Temperature Widget
+# Vital Temps — Retro GPU Monitor Widget
 
-A retro CRT-styled temperature monitoring widget with a pixelated clock, built as a
+A retro CRT-styled GPU monitoring widget with a pixelated clock, built as a
 dependency-free static site (plain HTML/CSS/JS).
+
+**Real data only** — nothing in this widget is simulated. Every number shown
+comes from the machine it runs on, or the feature says so honestly instead of
+making numbers up.
 
 ## Features
 
-- **Simulated vital temps** — CPU, GPU, NVMe SSD and ambient sensors with random-walk
-  readings, warn/crit thresholds, LED-style bars and per-sensor sparkline history.
+- **Real GPU vitals (NVIDIA only)** — temperature, utilization, fan speed and
+  VRAM usage read from `nvidia-smi` by the Electron main process, with
+  warn/crit status (70/85 °C), LED-style bar and a sparkline of the last 30
+  real samples. Requires the desktop app on a machine with an NVIDIA GPU.
+- **Honest fallback** — in a plain browser (or without an NVIDIA GPU) the
+  sensor card shows "no real sensor data" instead of simulating readings.
+- **Removed, not faked** — CPU temperature, SSD temperature, ambient
+  temperature and fan control were dropped: they can't be read on this
+  machine without admin-level drivers, and this widget shows no fake numbers.
 - **Pixelated clock** — HH:MM:SS rendered on canvas with a hand-coded 5×7 bitmap font,
   blinking colon, phosphor-green glow, plus the current date.
 - **Retro CRT styling** — scanlines, vignette, chunky beveled panels, Press Start 2P /
@@ -14,15 +25,13 @@ dependency-free static site (plain HTML/CSS/JS).
 - **System log with causal annotations** — threshold crossings and recoveries with
   honest `possible cause:` inference (heat soak, correlated load spike, rising ambient).
 - **°C/°F toggle** — header button, persisted; display-only conversion.
-- **Per-sensor stats** — rolling MIN / MAX / AVG on every sensor card.
-- **Fan control (simulated)** — CPU/GPU/case fans with AUTO curve, MANUAL slider and a
-  30-second AUTO BOOST, TG Pro style.
-- **Configurable alerts** — per-sensor WARN/CRIT thresholds (persisted), retro two-tone
-  beep, desktop notifications, mute toggle.
+- **Rolling stats** — MIN / MAX / AVG over the real GPU readings.
+- **Configurable alerts** — editable GPU WARN/CRIT thresholds (persisted), retro
+  two-tone beep, desktop notifications, mute toggle.
 - **Desktop extras (Electron)** — system tray with live temps, launch-at-login and
   always-on-top toggles, CSV log export and diagnostics endpoints.
-- **System load panel** — real CPU % and memory usage (from the OS when running under
-  Electron; simulated in a plain browser), LED bars, sustained high-load warnings.
+- **System load panel** — real CPU % and memory usage from the OS when running
+  under Electron.
 
 ## Run it
 
@@ -110,13 +119,13 @@ Every sensor reading and derived log event is a single JSON object:
 
 ```jsonc
 // tick — one per sensor reading
-{ "type": "tick", "sensor": "CPU", "value": 61.2, "status": "ok", "ts": 1730000000000 }
+{ "type": "tick", "sensor": "GPU", "value": 61, "status": "ok", "ts": 1730000000000 }
 
 // event — derived log line; "cause" is an optional causal annotation
 // explaining what likely triggered it (e.g. the preceding reading or event)
 { "type": "event", "ts": 1730000000000, "level": "warn",
-  "text": "CPU crossed warn threshold",
-  "cause": "possible cause: CPU rose 12.4°C within 30s" }
+  "text": "GPU crossed warn threshold",
+  "cause": "possible cause: GPU rose 12.4°C within 30s" }
 ```
 
 `status` is one of `ok` / `warn` / `crit`; `level` follows the same severity idea.
@@ -136,6 +145,9 @@ Every tick and event is also appended as JSONL (one JSON object per line) to
 - `index.html` — page structure (clock panel + temp grid)
 - `styles.css` — full retro CRT theme
 - `clock.js` — canvas pixel clock (5×7 bitmap font)
-- `temps.js` — sensor simulation, gauges, sparklines
+- `temps.js` — real GPU vitals card (temp, util, fan, VRAM), gauge, sparkline
+- `alerts.js` — GPU WARN/CRIT thresholds, beep + notifications
+- `sysmon.js` — real CPU/memory load panel
+- `logger.js` — in-memory vitals log with causal annotations
 - `main.js` — Electron main process (frameless widget window + monitor server)
 - `preload.js` — contextBridge exposing `window.vitalsBridge.send()` to the renderer

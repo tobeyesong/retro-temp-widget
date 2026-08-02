@@ -5,6 +5,7 @@
 const { app, BrowserWindow, Menu, Tray, nativeImage, ipcMain } = require('electron');
 const http = require('http');
 const os = require('os');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -97,6 +98,41 @@ if (!gotLock) {
   let latestSysStats = null;
   let prevCpuTimes = null;
 
+  // Real NVIDIA GPU telemetry via nvidia-smi. On failure keep the last good
+  // value; if nvidia-smi is missing entirely (ENOENT), stop retrying and
+  // report gpu: null. Never throws — the sampler interval must not stall.
+  let latestGpuStats = null;
+  let nvidiaSmiMissing = false;
+
+  function sampleGpuStats() {
+    if (nvidiaSmiMissing) return;
+    execFile('nvidia-smi', [
+      '--query-gpu=name,temperature.gpu,utilization.gpu,fan.speed,memory.used,memory.total',
+      '--format=csv,noheader,nounits'
+    ], { timeout: 3000, windowsHide: true }, (err, stdout) => {
+      if (err) {
+        if (err.code === 'ENOENT') {
+          nvidiaSmiMissing = true;
+          latestGpuStats = null;
+        }
+        return;
+      }
+      const line = String(stdout).split('\n').map((l) => l.trim()).find(Boolean);
+      if (!line) return;
+      const [name, tempC, utilPct, fanPct, memUsedMb, memTotalMb] = line.split(',').map((s) => s.trim());
+      const nums = [tempC, utilPct, fanPct, memUsedMb, memTotalMb].map(Number);
+      if (!name || nums.some(Number.isNaN)) return;
+      latestGpuStats = {
+        name,
+        tempC: Math.round(nums[0]),
+        utilPct: Math.round(nums[1]),
+        fanPct: Math.round(nums[2]),
+        memUsedMb: Math.round(nums[3]),
+        memTotalMb: Math.round(nums[4])
+      };
+    });
+  }
+
   function sampleSysStats() {
     const cpus = os.cpus();
     let idle = 0;
@@ -122,17 +158,29 @@ if (!gotLock) {
       cpuPct: Math.max(0, Math.min(100, Math.round(cpuPct))),
       memUsedMb: Math.round(memUsedMb),
       memTotalMb: Math.round(memTotalMb),
-      memPct: Math.round((memUsedMb / memTotalMb) * 100)
+      memPct: Math.round((memUsedMb / memTotalMb) * 100),
+      gpu: latestGpuStats
     };
 
     // Stream to SSE clients only — too noisy for the JSONL log.
-    const line = `data: ${JSON.stringify({ type: 'sys', cpuPct: latestSysStats.cpuPct, memPct: latestSysStats.memPct, ts: Date.now() })}\n\n`;
+    const gpu = latestSysStats.gpu;
+    const line = `data: ${JSON.stringify({
+      type: 'sys',
+      cpuPct: latestSysStats.cpuPct,
+      memPct: latestSysStats.memPct,
+      gpuTempC: gpu ? gpu.tempC : null,
+      gpuUtilPct: gpu ? gpu.utilPct : null,
+      gpuFanPct: gpu ? gpu.fanPct : null,
+      ts: Date.now()
+    })}\n\n`;
     for (const res of sseClients) {
       try { res.write(line); } catch { /* client vanished; 'close' will clean up */ }
     }
+
+    if (tray) tray.setToolTip(trayTooltip());
   }
 
-  ipcMain.handle('sys-stats', () => latestSysStats || { cpuPct: 0, memUsedMb: 0, memTotalMb: 0, memPct: 0 });
+  ipcMain.handle('sys-stats', () => latestSysStats || { cpuPct: 0, memUsedMb: 0, memTotalMb: 0, memPct: 0, gpu: null });
 
   // ---------------------------------------------------------------------------
   // HTTP + SSE monitor server (Node built-ins only)
@@ -365,11 +413,14 @@ if (!gotLock) {
     ]);
   }
 
-  // Tooltip: hottest sensor first, e.g. "GPU 71°C | CPU 62°C | ...".
+  // Tooltip: real GPU temp first when available, e.g. "GPU 41C | CPU 38% | MEM 43%".
   function trayTooltip() {
-    const parts = Object.entries(sensors)
-      .sort((a, b) => b[1].value - a[1].value)
-      .map(([name, s]) => `${name} ${Math.round(s.value)}°C`);
+    const parts = [];
+    if (latestSysStats) {
+      const gpu = latestSysStats.gpu;
+      if (gpu) parts.push(`GPU ${gpu.tempC}C`);
+      parts.push(`CPU ${latestSysStats.cpuPct}%`, `MEM ${latestSysStats.memPct}%`);
+    }
     return parts.length ? parts.join(' | ') : 'VITAL TEMPS — starting…';
   }
 
@@ -476,6 +527,8 @@ if (!gotLock) {
     startMonitorServer();
     sampleSysStats();
     setInterval(sampleSysStats, 2000);
+    sampleGpuStats();
+    setInterval(sampleGpuStats, 3000);
     createWindow();
     createTray();
   });

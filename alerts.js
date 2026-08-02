@@ -1,7 +1,8 @@
-/* alerts.js — ALERTS panel: custom per-sensor WARN/CRIT thresholds,
- * retro WebAudio beep + browser Notification + bridge events (TG Pro style).
+/* alerts.js — ALERTS panel: custom WARN/CRIT thresholds for the GPU (the
+ * only real temperature sensor), retro WebAudio beep + browser Notification
+ * + bridge events (TG Pro style).
  * Self-contained: injects its own panel + scoped CSS into #extras.
- * Load order: after logger.js and fans.js, before temps.js (wraps the logger).
+ * Load order: after logger.js, before temps.js (wraps the logger).
  */
 (function () {
   'use strict';
@@ -11,10 +12,7 @@
   var BEEP_COOLDOWN_MS = 10000;
 
   var DEFAULTS = {
-    'CPU': { warn: 70, crit: 85 },
-    'GPU': { warn: 70, crit: 85 },
-    'NVMe SSD': { warn: 60, crit: 75 },
-    'AMBIENT': { warn: 35, crit: 45 }
+    'GPU': { warn: 70, crit: 85 }
   };
 
   function loadThresholds() {

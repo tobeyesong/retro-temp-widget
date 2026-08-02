@@ -23,7 +23,6 @@
       "clock.js",
       "temps.js",
       "logger.js",
-      "fans.js",
       "alerts.js",
       "sysmon.js"
     ],
