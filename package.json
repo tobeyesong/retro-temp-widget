@@ -24,7 +24,8 @@
       "temps.js",
       "logger.js",
       "alerts.js",
-      "sysmon.js"
+      "sysmon.js",
+      "wincontrols.js"
     ],
     "directories": {
       "output": "dist"

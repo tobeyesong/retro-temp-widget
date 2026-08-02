@@ -131,6 +131,31 @@ body {
     0 0 10px rgba(51, 255, 51, 0.12);
 }
 
+/* window controls (minimize / maximize) share the units-toggle look */
+.win-btn {
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--green);
+  background: #0a100a;
+  border: 3px solid var(--panel-border);
+  padding: 8px 10px 7px;
+  cursor: pointer;
+  text-shadow: 0 0 6px rgba(51, 255, 51, 0.7);
+  box-shadow:
+    inset 2px 2px 0 rgba(51, 255, 51, 0.15),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.6),
+    0 0 10px rgba(51, 255, 51, 0.12);
+}
+
+.win-btn:hover {
+  background: #102010;
+  box-shadow:
+    inset 2px 2px 0 rgba(51, 255, 51, 0.25),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.6),
+    0 0 14px rgba(51, 255, 51, 0.3);
+}
+
 .units-toggle:hover {
   background: #102010;
   box-shadow:

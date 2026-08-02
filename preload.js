@@ -12,3 +12,9 @@ contextBridge.exposeInMainWorld('vitalsBridge', {
   // returns the latest system sample: { cpuPct, memUsedMb, memTotalMb, memPct }
   getSysStats: () => ipcRenderer.invoke('sys-stats')
 });
+
+// Frameless-window controls for the header buttons (minimize / maximize).
+contextBridge.exposeInMainWorld('vitalsWin', {
+  minimize: () => ipcRenderer.send('win-minimize'),
+  toggleMaximize: () => ipcRenderer.send('win-toggle-maximize')
+});

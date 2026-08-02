@@ -88,6 +88,13 @@ if (!gotLock) {
 
   ipcMain.on('vitals', (_event, msg) => recordVitals(msg));
 
+  // Frameless-window controls (header buttons via preload vitalsWin).
+  ipcMain.on('win-minimize', () => { if (win) win.minimize(); });
+  ipcMain.on('win-toggle-maximize', () => {
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize(); else win.maximize();
+  });
+
   // ---------------------------------------------------------------------------
   // System stats (real CPU/memory from Node's os module)
   // Sampled every 2s; cpuPct comes from os.cpus() time deltas between samples,
